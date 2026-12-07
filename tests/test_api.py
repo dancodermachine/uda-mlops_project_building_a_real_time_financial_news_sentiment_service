@@ -6,9 +6,22 @@ from typing import Any
 
 import pytest
 from fastapi.testclient import TestClient
+from transformers import PretrainedConfig
+
+from app.utils import _normalize_numeric_sentiment_labels
 
 VALID_SENTIMENTS = {"positive", "negative", "neutral"}
 RESULT_FIELDS = {"text", "sentiment", "confidence", "latency_ms"}
+
+
+def test_numeric_model_labels_are_normalized() -> None:
+    config = PretrainedConfig(num_labels=3)
+    config.id2label = {0: 0.0, 1: 1.0, 2: 2.0}
+
+    _normalize_numeric_sentiment_labels(config)
+
+    assert config.id2label == {0: "negative", 1: "neutral", 2: "positive"}
+    assert config.label2id == {"negative": 0, "neutral": 1, "positive": 2}
 
 
 def assert_valid_result(result: dict[str, Any], text: str) -> None:

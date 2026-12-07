@@ -4,7 +4,14 @@ Model loading utilities.
 
 import os
 
-from transformers import Pipeline, pipeline
+from transformers import Pipeline, PretrainedConfig, pipeline
+
+
+def _normalize_numeric_sentiment_labels(config: PretrainedConfig) -> None:
+    """Replace the model's numeric id-to-label values with sentiment names."""
+    if any(not isinstance(label, str) for label in config.id2label.values()):
+        config.id2label = {0: "negative", 1: "neutral", 2: "positive"}
+        config.label2id = {"negative": 0, "neutral": 1, "positive": 2}
 
 
 def load_classifier() -> Pipeline:
@@ -36,18 +43,24 @@ def load_classifier() -> Pipeline:
     if model_source == "huggingface":
         hf_model_id = os.getenv("HF_MODEL_ID", "baptle/FinBERT_market_based")
         print(f"Loading model from HuggingFace: {hf_model_id}")
-        return pipeline(
+        classifier = pipeline(
             "text-classification",
             model=hf_model_id,
             tokenizer=hf_model_id,
             device="cpu",
         )
+    else:
+        import mlflow
+        import mlflow.transformers
 
-    import mlflow.transformers
+        model_name = os.getenv("MODEL_NAME", "finbert")
+        model_alias = os.getenv("MODEL_STAGE", "production")
+        tracking_uri = os.getenv("MLFLOW_TRACKING_URI", "http://localhost:5000")
+        print(f"Loading model from MLflow: models:/{model_name}@{model_alias}")
+        mlflow.set_tracking_uri(tracking_uri)
+        classifier = mlflow.transformers.load_model(
+            f"models:/{model_name}@{model_alias}"
+        )
 
-    model_name = os.getenv("MODEL_NAME", "finbert")
-    model_alias = os.getenv("MODEL_STAGE", "production")
-    tracking_uri = os.getenv("MLFLOW_TRACKING_URI", "http://localhost:5000")
-    print(f"Loading model from MLflow: models:/{model_name}@{model_alias}")
-    mlflow.set_tracking_uri(tracking_uri)
-    return mlflow.transformers.load_model(f"models:/{model_name}@{model_alias}")
+    _normalize_numeric_sentiment_labels(classifier.model.config)
+    return classifier
