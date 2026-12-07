@@ -10,6 +10,8 @@ from fastapi.testclient import TestClient
 
 from app.main import app
 
+_exit_status = int(pytest.ExitCode.OK)
+
 
 @pytest.fixture(scope="session")
 def client() -> Iterator[TestClient]:
@@ -31,12 +33,11 @@ def client() -> Iterator[TestClient]:
 
 def pytest_sessionfinish(session: pytest.Session, exitstatus: int | pytest.ExitCode) -> None:
     """
-    Exit immediately after the test session, skipping interpreter teardown.
+    Save pytest's result so it can be used after pytest prints its summary.
 
     PyTorch's cleanup calls back into the import system after Python has
-    already begun finalizing it, causing a fatal SIGSEGV that makes CI report
-    failure even when all tests pass. ``os._exit()`` hard-exits with the real
-    pytest status code before that teardown path is reached.
+    already begun finalizing it, causing a fatal SIGSEGV. The hard exit happens
+    in ``pytest_unconfigure`` so test failure details are printed first.
 
     Parameters
     ----------
@@ -45,4 +46,11 @@ def pytest_sessionfinish(session: pytest.Session, exitstatus: int | pytest.ExitC
     exitstatus : int or pytest.ExitCode
         Status code pytest would exit with.
     """
-    os._exit(int(exitstatus))
+    global _exit_status
+    _exit_status = int(exitstatus)
+
+
+@pytest.hookimpl(trylast=True)
+def pytest_unconfigure(config: pytest.Config) -> None:
+    """Exit before interpreter teardown, after pytest has reported results."""
+    os._exit(_exit_status)
