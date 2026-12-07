@@ -124,8 +124,6 @@ jobs:
     runs-on: ubuntu-latest
     # Only runs after both the tests and the quality gate succeed
     needs: [test, deepchecks]
-    outputs:
-      registry: ${{ steps.ecr-login.outputs.registry }}
     steps:
       - uses: actions/checkout@v4
 
@@ -176,6 +174,12 @@ jobs:
           aws-session-token: ${{ secrets.AWS_SESSION_TOKEN }}
           aws-region: ${{ secrets.AWS_REGION }}
 
+      # Job outputs containing the registry can be dropped because it contains
+      # the AWS_REGION secret. Resolve it again within this job instead.
+      - name: Login to ECR
+        id: ecr-login
+        uses: aws-actions/amazon-ecr-login@v2
+
       # Download the task definition currently running in production
       - name: Download current task definition
         run: |
@@ -190,7 +194,7 @@ jobs:
         with:
           task-definition: task-definition.json
           container-name: ${{ env.CONTAINER_NAME }}
-          image: ${{ needs.build.outputs.registry }}/${{ env.ECR_REPOSITORY }}:latest
+          image: ${{ steps.ecr-login.outputs.registry }}/${{ env.ECR_REPOSITORY }}:latest
 
       # Register the new task definition, update the service, and wait until the
       # new tasks are running and healthy (the job fails if they never stabilize)
