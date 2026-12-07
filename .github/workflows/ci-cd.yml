@@ -15,7 +15,7 @@ on:
 # 3. An ECS service named finbert-api-service running on that cluster
 # 4. An ECS task definition named finbert-api
 # Also add AWS_ACCESS_KEY_ID, AWS_SECRET_ACCESS_KEY, AWS_SESSION_TOKEN (only for
-# temporary credentials), AWS_REGION, and ECR_REGISTRY as GitHub repository secrets.
+# temporary credentials), and AWS_REGION as GitHub repository secrets.
 env:
   ECR_REPOSITORY: finbert-api        # ECR repository that stores the images
   TASK_DEFINITION: finbert-api       # ECS task definition family
@@ -124,6 +124,8 @@ jobs:
     runs-on: ubuntu-latest
     # Only runs after both the tests and the quality gate succeed
     needs: [test, deepchecks]
+    outputs:
+      registry: ${{ steps.ecr-login.outputs.registry }}
     steps:
       - uses: actions/checkout@v4
 
@@ -138,11 +140,12 @@ jobs:
           aws-region: ${{ secrets.AWS_REGION }}
 
       - name: Login to ECR
+        id: ecr-login
         uses: aws-actions/amazon-ecr-login@v2
 
       - name: Build and push image
         env:
-          ECR_REGISTRY: ${{ secrets.ECR_REGISTRY }}
+          ECR_REGISTRY: ${{ steps.ecr-login.outputs.registry }}
         run: |
           # Unique tag: first 8 characters of the commit SHA + a timestamp
           # (e.g. "abc12345-1714000000"), so every image is traceable to its commit
@@ -187,7 +190,7 @@ jobs:
         with:
           task-definition: task-definition.json
           container-name: ${{ env.CONTAINER_NAME }}
-          image: ${{ secrets.ECR_REGISTRY }}/${{ env.ECR_REPOSITORY }}:latest
+          image: ${{ needs.build.outputs.registry }}/${{ env.ECR_REPOSITORY }}:latest
 
       # Register the new task definition, update the service, and wait until the
       # new tasks are running and healthy (the job fails if they never stabilize)

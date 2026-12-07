@@ -160,6 +160,5 @@ fi
 echo
 echo "Done. Add these GitHub repository secrets for the CI/CD pipeline:"
 echo "  AWS_REGION     = ${AWS_REGION}"
-echo "  ECR_REGISTRY   = ${ECR_REGISTRY}"
 echo "  plus AWS_ACCESS_KEY_ID and AWS_SECRET_ACCESS_KEY"
 echo "After the pipeline has deployed, run: bash test.sh"

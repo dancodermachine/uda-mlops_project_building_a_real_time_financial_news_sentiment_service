@@ -186,7 +186,6 @@ Then add these secrets to your GitHub repository
 printf '%s' "$AWS_ACCESS_KEY" | gh secret set AWS_ACCESS_KEY_ID
 printf '%s' "$AWS_SECRET_ACCESS_KEY" | gh secret set AWS_SECRET_ACCESS_KEY
 printf '%s' "$AWS_REGION" | gh secret set AWS_REGION
-printf '%s' "$AWS_ECR_REGISTRY" | gh secret set ECR_REGISTRY
 ```
 
 **Deliverable:** [scripts/run_deepchecks.py](starter/scripts/run_deepchecks.py), [.github/workflows/ci-cd.yml](starter/.github/workflows/ci-cd.yml)
