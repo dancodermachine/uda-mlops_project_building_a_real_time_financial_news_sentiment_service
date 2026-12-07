@@ -53,4 +53,6 @@ def pytest_sessionfinish(session: pytest.Session, exitstatus: int | pytest.ExitC
 @pytest.hookimpl(trylast=True)
 def pytest_unconfigure(config: pytest.Config) -> None:
     """Exit before interpreter teardown, after pytest has reported results."""
+    sys.stdout.flush()
+    sys.stderr.flush()
     os._exit(_exit_status)
