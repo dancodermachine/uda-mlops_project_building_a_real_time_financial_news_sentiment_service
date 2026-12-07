@@ -1,0 +1,15 @@
+# Task 6: Prometheus configuration.
+# Scrapes the /metrics endpoint of the FastAPI service every 15 seconds.
+# "api" is the service name in docker-compose.yml, so this works when Prometheus
+# runs on the same Docker network as the API container.
+# Documentation: https://prometheus.io/docs/prometheus/latest/configuration/configuration/
+
+global:
+  scrape_interval: 15s
+
+scrape_configs:
+  - job_name: "finbert-api"
+    scrape_interval: 15s
+    metrics_path: /metrics
+    static_configs:
+      - targets: ["api:8000"]

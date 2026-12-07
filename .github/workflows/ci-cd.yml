@@ -1,0 +1,202 @@
+# Task 5: CI/CD pipeline. On every push to main:
+#   lint -> (test + deepchecks in parallel) -> build-and-push to ECR -> deploy to ECS Fargate
+# Documentation: https://docs.github.com/en/actions/writing-workflows
+
+name: test-and-deploy
+
+# Trigger: run the workflow on every push to the main branch
+on:
+  push:
+    branches: [main]
+
+# Before running this pipeline, make sure you have created the following AWS resources:
+# 1. An ECR repository named finbert-api to store your Docker images
+# 2. An ECS cluster named finbert-cluster
+# 3. An ECS service named finbert-api-service running on that cluster
+# 4. An ECS task definition named finbert-api
+# Also add AWS_ACCESS_KEY_ID, AWS_SECRET_ACCESS_KEY, AWS_SESSION_TOKEN (only for
+# temporary credentials), AWS_REGION, and ECR_REGISTRY as GitHub repository secrets.
+env:
+  ECR_REPOSITORY: finbert-api        # ECR repository that stores the images
+  TASK_DEFINITION: finbert-api       # ECS task definition family
+  CONTAINER_NAME: finbert-api        # container name inside the task definition
+  ECS_SERVICE: finbert-api-service   # ECS service to update
+  ECS_CLUSTER: finbert-cluster       # ECS cluster the service runs in
+  PYTHON_VERSION: "3.14"             # the project requires Python >= 3.14
+  POETRY_VERSION: "2.5.1"            # same Poetry version that generated poetry.lock
+  POETRY_VIRTUALENVS_IN_PROJECT: "true"  # create .venv in the repo so it can be cached
+
+jobs:
+  # ---------------------------------------------------------------------------
+  # Lint job: check the Python source files for style and quality issues
+  # ---------------------------------------------------------------------------
+  lint:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: ${{ env.PYTHON_VERSION }}
+      - run: pip install ruff
+      - run: ruff check app/ scripts/ tests/
+
+  # ---------------------------------------------------------------------------
+  # Test job: run the API integration tests with the HuggingFace model
+  # ---------------------------------------------------------------------------
+  test:
+    runs-on: ubuntu-latest
+    needs: lint
+    steps:
+      - uses: actions/checkout@v4
+
+      # Poetry must be installed before setup-python so its cache option can use it
+      - name: Install Poetry
+        run: pipx install "poetry==${POETRY_VERSION}"
+
+      # Cache Poetry's downloads, keyed by poetry.lock (rebuilt only when it changes)
+      - uses: actions/setup-python@v5
+        with:
+          python-version: ${{ env.PYTHON_VERSION }}
+          cache: poetry
+
+      # Cache the downloaded HuggingFace model so it isn't downloaded on every run
+      - uses: actions/cache@v4
+        with:
+          path: ~/.cache/huggingface
+          key: hf-finbert
+
+      # API runtime packages + test tools only (no pipeline group)
+      - name: Install dependencies
+        run: poetry install --only main,dev --no-root
+
+      - name: Run integration tests
+        env:
+          MODEL_SOURCE: huggingface
+          TOKENIZERS_PARALLELISM: "false"   # silence HuggingFace tokenizer warnings
+        run: poetry run pytest tests/ -v
+
+  # ---------------------------------------------------------------------------
+  # Deepchecks job: model quality gate (property drift + prediction drift)
+  # ---------------------------------------------------------------------------
+  deepchecks:
+    runs-on: ubuntu-latest
+    needs: lint
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Install Poetry
+        run: pipx install "poetry==${POETRY_VERSION}"
+
+      - uses: actions/setup-python@v5
+        with:
+          python-version: ${{ env.PYTHON_VERSION }}
+          cache: poetry
+
+      - uses: actions/cache@v4
+        with:
+          path: ~/.cache/huggingface
+          key: hf-finbert
+
+      # API runtime packages + data/validation tools (fasttext is compiled with
+      # the C++ compiler that ubuntu-latest already provides)
+      - name: Install dependencies
+        run: poetry install --only main,pipeline --no-root
+
+      # Generate data/test.csv and data/stream.csv with the DVC pipeline
+      - name: Generate data
+        env:
+          HF_DATASET_ID: baptle/financial_headlines_market_based
+        run: poetry run dvc repro
+
+      # If the script exits with a non-zero status code, the job fails and the
+      # pipeline stops (nothing gets built or deployed)
+      - name: Run Deepchecks quality gate
+        env:
+          MODEL_SOURCE: huggingface
+          TOKENIZERS_PARALLELISM: "false"
+        run: poetry run python scripts/run_deepchecks.py
+
+  # ---------------------------------------------------------------------------
+  # Build job: build the Docker image and push it to ECR
+  # ---------------------------------------------------------------------------
+  build:
+    name: Build and Push to ECR
+    runs-on: ubuntu-latest
+    # Only runs after both the tests and the quality gate succeed
+    needs: [test, deepchecks]
+    steps:
+      - uses: actions/checkout@v4
+
+      # Authenticate to AWS using secrets stored in the repository settings
+      # (Settings > Secrets and variables > Actions)
+      - name: Configure AWS credentials
+        uses: aws-actions/configure-aws-credentials@v4
+        with:
+          aws-access-key-id: ${{ secrets.AWS_ACCESS_KEY_ID }}
+          aws-secret-access-key: ${{ secrets.AWS_SECRET_ACCESS_KEY }}
+          aws-session-token: ${{ secrets.AWS_SESSION_TOKEN }}
+          aws-region: ${{ secrets.AWS_REGION }}
+
+      - name: Login to ECR
+        uses: aws-actions/amazon-ecr-login@v2
+
+      - name: Build and push image
+        env:
+          ECR_REGISTRY: ${{ secrets.ECR_REGISTRY }}
+        run: |
+          # Unique tag: first 8 characters of the commit SHA + a timestamp
+          # (e.g. "abc12345-1714000000"), so every image is traceable to its commit
+          IMAGE_TAG="${GITHUB_SHA:0:8}-$(date +%s)"
+          IMAGE_URI="$ECR_REGISTRY/$ECR_REPOSITORY:$IMAGE_TAG"
+
+          # Build the image and push it with the unique tag (permanent build record)
+          docker build -t "$IMAGE_URI" .
+          docker push "$IMAGE_URI"
+
+          # Push the same image again as "latest": this is the tag the deploy job uses
+          docker tag "$IMAGE_URI" "$ECR_REGISTRY/$ECR_REPOSITORY:latest"
+          docker push "$ECR_REGISTRY/$ECR_REPOSITORY:latest"
+
+  # ---------------------------------------------------------------------------
+  # Deploy job: roll out the new image to the ECS Fargate service
+  # ---------------------------------------------------------------------------
+  deploy:
+    runs-on: ubuntu-latest
+    needs: build
+    steps:
+      # Each job runs on its own fresh runner, so authenticate to AWS again
+      - name: Configure AWS credentials
+        uses: aws-actions/configure-aws-credentials@v4
+        with:
+          aws-access-key-id: ${{ secrets.AWS_ACCESS_KEY_ID }}
+          aws-secret-access-key: ${{ secrets.AWS_SECRET_ACCESS_KEY }}
+          aws-session-token: ${{ secrets.AWS_SESSION_TOKEN }}
+          aws-region: ${{ secrets.AWS_REGION }}
+
+      # Download the task definition currently running in production
+      - name: Download current task definition
+        run: |
+          aws ecs describe-task-definition \
+            --task-definition ${{ env.TASK_DEFINITION }} \
+            --query taskDefinition > task-definition.json
+
+      # Render a new task definition revision that points at the new :latest image
+      - name: Render ECS task definition
+        id: task-def
+        uses: aws-actions/amazon-ecs-render-task-definition@v1
+        with:
+          task-definition: task-definition.json
+          container-name: ${{ env.CONTAINER_NAME }}
+          image: ${{ secrets.ECR_REGISTRY }}/${{ env.ECR_REPOSITORY }}:latest
+
+      # Register the new task definition, update the service, and wait until the
+      # new tasks are running and healthy (the job fails if they never stabilize)
+      - name: Deploy to ECS
+        uses: aws-actions/amazon-ecs-deploy-task-definition@v2
+        with:
+          task-definition: ${{ steps.task-def.outputs.task-definition }}
+          service: ${{ env.ECS_SERVICE }}
+          cluster: ${{ env.ECS_CLUSTER }}
+          # deploy.sh creates the service with 0 tasks if no image existed yet
+          desired-count: 1
+          wait-for-service-stability: true
